@@ -12,3 +12,5 @@ publish/
 backups/
 live_frame.jpg
 config.json
+
+dist_unico/

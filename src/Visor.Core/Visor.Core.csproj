@@ -1,0 +1,12 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Visor.Core</RootNamespace>
+    <AssemblyName>Visor.Core</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>ruansilva1973</Authors>
+    <Product>Visor by ruansilva1973</Product>
+  </PropertyGroup>
+</Project>

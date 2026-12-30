@@ -1,0 +1,496 @@
+﻿using System.Diagnostics;
+using System.Drawing;
+using System.IO.Ports;
+using System.Reflection;
+using Microsoft.Win32;
+using Visor.Core.Models;
+using Visor.Service.Services;
+
+namespace Visor.Studio;
+
+public sealed class MainForm : Form
+{
+    private readonly ConfigStore _store = new();
+    private readonly JpegMediaPipeline _pipeline = new();
+    private readonly WindowsTelemetryProvider _telemetry = new();
+    private readonly Random _rng = new();
+
+    private AppConfig _cfg;
+    private int _previewAnimIndex;
+    private bool _previewBusy;
+    private bool _dialogOpen;
+    private TelemetrySnapshot? _cachedSnap;
+    private DateTime _lastSnapAt = DateTime.MinValue;
+
+    private Label _lblComStatus = null!;
+    private ComboBox _cmbComPort = null!;
+    private ComboBox _cmbProtocol = null!;
+    private PictureBox _pbLivePreview = null!;
+
+    private ComboBox _cmbMode = null!;
+    private TextBox _txtSingleMedia = null!;
+    private ListBox _lstPlaylist = null!;
+
+    private NumericUpDown _numSeconds = null!;
+    private ComboBox _cmbRotation = null!;
+    private ComboBox _cmbFitMode = null!;
+    private TrackBar _trkBrightness = null!;
+    private Label _lblBrightness = null!;
+    private NumericUpDown _numFps = null!;
+    private NumericUpDown _numMaxKb = null!;
+
+    private CheckBox _chkStartWindows = null!;
+    private readonly System.Windows.Forms.Timer _previewTimer = new();
+
+    public MainForm()
+    {
+        _cfg = _store.LoadOrCreate();
+        Text = "Visor by ruansilva1973";
+        MinimumSize = new Size(760, 540);
+        Size = new Size(980, 720);
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScroll = true;
+
+        var logo = TryLoadEmbeddedBitmap("logo.jpg");
+        if (logo != null)
+        {
+            using var iconBmp = new Bitmap(logo, new Size(32, 32));
+            Icon = Icon.FromHandle(iconBmp.GetHicon());
+        }
+
+        BuildLayout();
+        LoadConfigToControls();
+
+        _previewTimer.Interval = 350;
+        _previewTimer.Tick += (_, _) => TickPreview();
+        _previewTimer.Start();
+    }
+
+    private static Bitmap? TryLoadEmbeddedBitmap(string logicalName)
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream(logicalName);
+            if (stream == null) return null;
+            using var temp = new Bitmap(stream);
+            return new Bitmap(temp);
+        }
+        catch { return null; }
+    }
+
+    private void BuildLayout()
+    {
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(10)
+        };
+        Controls.Add(root);
+
+        // Topo: banner + marca
+        var topPanel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 2 };
+        var pbBanner = new PictureBox
+        {
+            Dock = DockStyle.Top,
+            Height = 68,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.FromArgb(20, 22, 27),
+            Image = TryLoadEmbeddedBitmap("banner.jpg")
+        };
+        var lblBrand = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 32,
+            Text = "Visor by ruansilva1973",
+            Font = new Font("Segoe UI", 13, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleCenter
+        };
+        topPanel.Controls.Add(pbBanner);
+        topPanel.Controls.Add(lblBrand);
+        root.Controls.Add(topPanel, 0, 0);
+
+        // Faixa 2: COM + protocolo + prévia responsiva
+        var comGrid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
+        comGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+        comGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+
+        var comLeft = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        _lblComStatus = new Label { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), Margin = new Padding(0, 4, 0, 6) };
+        var comControls = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
+        _cmbComPort = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+        _cmbProtocol = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+        _cmbProtocol.Items.AddRange(new object[] { "RawJpeg", "Len32BE", "Len32LE", "MagicHongtai" });
+        var btnRefreshCom = new Button { Text = "Atualizar COM", Width = 115, Height = 28 };
+        btnRefreshCom.Click += (_, _) => RefreshPorts();
+        comControls.Controls.Add(_cmbComPort);
+        comControls.Controls.Add(_cmbProtocol);
+        comControls.Controls.Add(btnRefreshCom);
+        comLeft.Controls.Add(_lblComStatus);
+        comLeft.Controls.Add(comControls);
+
+        _pbLivePreview = new PictureBox
+        {
+            Size = new Size(320, 240),
+            Anchor = AnchorStyles.Right,
+            BorderStyle = BorderStyle.FixedSingle,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.Black
+        };
+
+        comGrid.Controls.Add(comLeft, 0, 0);
+        comGrid.Controls.Add(_pbLivePreview, 1, 0);
+        root.Controls.Add(comGrid, 0, 1);
+
+        // Faixa 3: Mídia/Playlist à esquerda + Configurações da tela à direita
+        var midGrid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
+        midGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        midGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+
+        var leftCol = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3 };
+        var modeRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+        modeRow.Controls.Add(new Label { Text = "Modo:", AutoSize = true, Margin = new Padding(0, 6, 6, 0) });
+        _cmbMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        _cmbMode.Items.AddRange(new object[] { DisplayMode.Playlist, DisplayMode.LivePcStats, DisplayMode.Clock, DisplayMode.SingleMedia, DisplayMode.StatsOverMedia });
+        modeRow.Controls.Add(_cmbMode);
+
+        var singleRow = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
+        singleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        singleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 95));
+        _txtSingleMedia = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Localização da mídia..." };
+        var btnBrowseSingle = new Button { Text = "Escolher", Dock = DockStyle.Fill };
+        btnBrowseSingle.Click += (_, _) => SafeDialog(PickSingleMedia);
+        singleRow.Controls.Add(_txtSingleMedia, 0, 0);
+        singleRow.Controls.Add(btnBrowseSingle, 1, 0);
+
+        var plGroup = new GroupBox { Text = "Playlist de Mídias", Dock = DockStyle.Fill, Height = 250 };
+        _lstPlaylist = new ListBox { Dock = DockStyle.Fill };
+        var plBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38, WrapContents = true };
+        void AddPlBtn(string text, Action act)
+        {
+            var b = new Button { Text = text, Width = 78, Height = 28, Margin = new Padding(2) };
+            b.Click += (_, _) => act();
+            plBtns.Controls.Add(b);
+        }
+        AddPlBtn("Add Mídia", () => SafeDialog(AddPlaylistMedia));
+        AddPlBtn("Add Pasta", () => SafeDialog(AddPlaylistFolder));
+        AddPlBtn("Subir", () => MovePlaylist(-1));
+        AddPlBtn("Descer", () => MovePlaylist(1));
+        AddPlBtn("Remover", RemoveSelectedPlaylist);
+        AddPlBtn("Limpar", () => { _cfg.Playlist.Clear(); RefreshPlaylistList(); });
+        AddPlBtn("Aleatório", () => { _cfg.ShufflePlaylist = !_cfg.ShufflePlaylist; ShufflePlaylistInPlace(); });
+        plGroup.Controls.Add(_lstPlaylist);
+        plGroup.Controls.Add(plBtns);
+
+        leftCol.Controls.Add(modeRow, 0, 0);
+        leftCol.Controls.Add(singleRow, 0, 1);
+        leftCol.Controls.Add(plGroup, 0, 2);
+
+        var cfgGroup = new GroupBox { Text = "Configurações da Tela", Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(8) };
+        var cfgGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 6
+        };
+        cfgGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        cfgGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        for (int i = 0; i < 6; i++)
+            cfgGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, i == 3 ? 52 : 34));
+
+        _numSeconds = new NumericUpDown { Minimum = 1, Maximum = 3600, Value = 5, Width = 100, Anchor = AnchorStyles.Left };
+        _cmbRotation = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, Anchor = AnchorStyles.Left };
+        _cmbRotation.Items.AddRange(new object[] { ScreenRotation.Deg0, ScreenRotation.Deg90, ScreenRotation.Deg180, ScreenRotation.Deg270 });
+        _cmbFitMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, Anchor = AnchorStyles.Left };
+        _cmbFitMode.Items.AddRange(new object[] { FitMode.Fill, FitMode.Contain, FitMode.Stretch });
+
+        var brightPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
+        _trkBrightness = new TrackBar { Minimum = 0, Maximum = 100, Value = 80, TickFrequency = 10, Width = 130, AutoSize = false, Height = 36 };
+        _lblBrightness = new Label { Text = "80%", AutoSize = true, Margin = new Padding(4, 10, 0, 0) };
+        _trkBrightness.ValueChanged += (_, _) => _lblBrightness.Text = $"{_trkBrightness.Value}%";
+        brightPanel.Controls.Add(_trkBrightness);
+        brightPanel.Controls.Add(_lblBrightness);
+
+        _numFps = new NumericUpDown { Minimum = 1, Maximum = 30, Value = 8, Width = 100, Anchor = AnchorStyles.Left };
+        _numMaxKb = new NumericUpDown { Minimum = 8, Maximum = 60, Value = 60, Width = 100, Anchor = AnchorStyles.Left };
+
+        void AddCfgRow(int row, string label, Control ctrl)
+        {
+            var lbl = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, TextAlign = ContentAlignment.MiddleLeft };
+            cfgGrid.Controls.Add(lbl, 0, row);
+            cfgGrid.Controls.Add(ctrl, 1, row);
+        }
+        AddCfgRow(0, "Segundos/mídia:", _numSeconds);
+        AddCfgRow(1, "Rotação:", _cmbRotation);
+        AddCfgRow(2, "Preenchimento:", _cmbFitMode);
+        AddCfgRow(3, "Brilho (0-100):", brightPanel);
+        AddCfgRow(4, "FPS (máx 30):", _numFps);
+        AddCfgRow(5, "Frames KB (máx 60):", _numMaxKb);
+        cfgGroup.Controls.Add(cfgGrid);
+
+        midGrid.Controls.Add(leftCol, 0, 0);
+        midGrid.Controls.Add(cfgGroup, 1, 0);
+        root.Controls.Add(midGrid, 0, 2);
+
+        // Rodapé responsivo
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = new Padding(0, 8, 0, 0) };
+        _chkStartWindows = new CheckBox { Text = "Iniciar com Windows", AutoSize = true, Margin = new Padding(4, 8, 12, 0) };
+        _chkStartWindows.CheckedChanged += (_, _) => SetStartupRegistry(_chkStartWindows.Checked);
+
+        Button AddBotBtn(string text, Action act)
+        {
+            var b = new Button { Text = text, AutoSize = true, Height = 32, Margin = new Padding(3) };
+            b.Click += (_, _) => act();
+            bottom.Controls.Add(b);
+            return b;
+        }
+        bottom.Controls.Add(_chkStartWindows);
+        AddBotBtn("Teste de Orientação", CycleRotationTest);
+        AddBotBtn("Aplicar", SaveConfigFromControls);
+        AddBotBtn("Minimizar", () => { WindowState = FormWindowState.Minimized; });
+        AddBotBtn("Fechar Programa", () => Application.Exit());
+        AddBotBtn("Donation", OpenDonation);
+        root.Controls.Add(bottom, 0, 3);
+    }
+
+        private void SafeDialog(Action dialogAction)
+    {
+        if (_dialogOpen) return;
+        _dialogOpen = true;
+        _previewTimer.Stop();
+
+        BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                dialogAction();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Erro ao abrir seletor: {ex.Message}", "Visor by ruansilva1973");
+            }
+            finally
+            {
+                _dialogOpen = false;
+                if (!IsDisposed) _previewTimer.Start();
+            }
+        }));
+    }
+
+    private void RefreshPorts()
+    {
+        var ports = SerialPort.GetPortNames().OrderBy(p => p).ToArray();
+        _cmbComPort.Items.Clear();
+        _cmbComPort.Items.AddRange(ports.Cast<object>().ToArray());
+        if (!string.IsNullOrWhiteSpace(_cfg.ComPort) && ports.Contains(_cfg.ComPort))
+            _cmbComPort.SelectedItem = _cfg.ComPort;
+        else if (ports.Length > 0)
+            _cmbComPort.SelectedIndex = 0;
+
+        var active = _cmbComPort.SelectedItem as string ?? "Nenhuma";
+        _lblComStatus.Text = $"Porta COM: {active} (Detectadas: {(ports.Length == 0 ? "nenhuma" : string.Join(", ", ports))})";
+    }
+
+    private void LoadConfigToControls()
+    {
+        RefreshPorts();
+        _cmbProtocol.SelectedItem = _cfg.ProtocolHeaderMode is "RawJpeg" or "Len32BE" or "Len32LE" or "MagicHongtai"
+            ? _cfg.ProtocolHeaderMode : "RawJpeg";
+        _cmbMode.SelectedItem = _cfg.Mode;
+        _txtSingleMedia.Text = _cfg.SingleMediaPath ?? string.Empty;
+        _numSeconds.Value = Math.Clamp(_cfg.SecondsPerMedia, 1, 3600);
+        _cmbRotation.SelectedItem = _cfg.Rotation;
+        _cmbFitMode.SelectedItem = _cfg.DefaultFitMode;
+        _trkBrightness.Value = Math.Clamp(_cfg.Brightness, 0, 100);
+        _lblBrightness.Text = $"{_trkBrightness.Value}%";
+        _numFps.Value = Math.Clamp(_cfg.TargetFps, 1, 30);
+        _numMaxKb.Value = Math.Clamp(_cfg.MaxFrameKb, 8, 60);
+        _chkStartWindows.Checked = _cfg.StartWithWindows;
+        RefreshPlaylistList();
+    }
+
+    private void SaveConfigFromControls()
+    {
+        _cfg.ComPort = _cmbComPort.SelectedItem as string ?? _cfg.ComPort;
+        _cfg.ProtocolHeaderMode = _cmbProtocol.SelectedItem as string ?? "RawJpeg";
+        if (_cmbMode.SelectedItem is DisplayMode m) _cfg.Mode = m;
+        _cfg.SingleMediaPath = string.IsNullOrWhiteSpace(_txtSingleMedia.Text) ? null : _txtSingleMedia.Text.Trim();
+        _cfg.SecondsPerMedia = (int)_numSeconds.Value;
+        if (_cmbRotation.SelectedItem is ScreenRotation r) _cfg.Rotation = r;
+        if (_cmbFitMode.SelectedItem is FitMode f) _cfg.DefaultFitMode = f;
+        _cfg.Brightness = _trkBrightness.Value;
+        _cfg.TargetFps = (int)_numFps.Value;
+        _cfg.MaxFrameKb = (int)_numMaxKb.Value;
+        _cfg.StartWithWindows = _chkStartWindows.Checked;
+
+        _store.Save(_cfg);
+        RefreshPorts();
+        MessageBox.Show(this, "Configurações salvas.", "Visor by ruansilva1973");
+    }
+
+    private void PickSingleMedia()
+    {
+        using var ofd = new OpenFileDialog { AutoUpgradeEnabled = false, RestoreDirectory = true, Filter = "Mídia|*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.mp4;*.avi;*.mov;*.mkv|Todos|*.*" };
+        if (ofd.ShowDialog() == DialogResult.OK) _txtSingleMedia.Text = ofd.FileName;
+    }
+
+    private void AddPlaylistMedia()
+    {
+        using var ofd = new OpenFileDialog { AutoUpgradeEnabled = false, RestoreDirectory = true, Multiselect = true, Filter = "Mídia|*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.mp4;*.avi;*.mov;*.mkv|Todos|*.*" };
+        if (ofd.ShowDialog() != DialogResult.OK) return;
+        foreach (var file in ofd.FileNames)
+            _cfg.Playlist.Add(new MediaItem { FilePath = file, DurationSeconds = (int)_numSeconds.Value, FitMode = _cfg.DefaultFitMode });
+        RefreshPlaylistList();
+    }
+
+    private void AddPlaylistFolder()
+    {
+        using var ofd = new OpenFileDialog { AutoUpgradeEnabled = false, RestoreDirectory = true,
+            Title = "Selecione um ou mais arquivos da pasta de mídias",
+            Multiselect = true,
+            CheckFileExists = true,
+            Filter = "Mídia|*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.mp4;*.avi;*.mov;*.mkv|Todos|*.*"
+        };
+        if (ofd.ShowDialog() != DialogResult.OK) return;
+        foreach (var file in ofd.FileNames)
+            _cfg.Playlist.Add(new MediaItem { FilePath = file, DurationSeconds = (int)_numSeconds.Value, FitMode = _cfg.DefaultFitMode });
+        RefreshPlaylistList();
+    }
+
+    private void MovePlaylist(int delta)
+    {
+        int i = _lstPlaylist.SelectedIndex;
+        int j = i + delta;
+        if (i < 0 || j < 0 || j >= _cfg.Playlist.Count) return;
+        (_cfg.Playlist[i], _cfg.Playlist[j]) = (_cfg.Playlist[j], _cfg.Playlist[i]);
+        RefreshPlaylistList();
+        _lstPlaylist.SelectedIndex = j;
+    }
+
+    private void RemoveSelectedPlaylist()
+    {
+        int i = _lstPlaylist.SelectedIndex;
+        if (i < 0 || i >= _cfg.Playlist.Count) return;
+        _cfg.Playlist.RemoveAt(i);
+        RefreshPlaylistList();
+    }
+
+    private void RefreshPlaylistList()
+    {
+        _lstPlaylist.Items.Clear();
+        foreach (var item in _cfg.Playlist)
+            _lstPlaylist.Items.Add($"{Path.GetFileName(item.FilePath)} ({item.DurationSeconds}s)");
+    }
+
+    private void CycleRotationTest()
+    {
+        _cfg.Rotation = _cfg.Rotation switch
+        {
+            ScreenRotation.Deg0 => ScreenRotation.Deg90,
+            ScreenRotation.Deg90 => ScreenRotation.Deg180,
+            ScreenRotation.Deg180 => ScreenRotation.Deg270,
+            _ => ScreenRotation.Deg0
+        };
+        _cmbRotation.SelectedItem = _cfg.Rotation;
+        TickPreview();
+    }
+
+    private void OpenDonation()
+    {
+        if (string.IsNullOrWhiteSpace(_cfg.DonationUrl))
+        {
+            MessageBox.Show(this, "Link de doação/redes sociais será configurado depois.", "Visor by ruansilva1973");
+            return;
+        }
+        Process.Start(new ProcessStartInfo(_cfg.DonationUrl) { UseShellExecute = true });
+    }
+
+    private static void SetStartupRegistry(bool enable)
+    {
+        const string runKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        using var key = Registry.CurrentUser.OpenSubKey(runKey, writable: true);
+        if (key == null) return;
+        if (enable) key.SetValue("VisorByRuansilva1973", $"\"{Environment.ProcessPath}\"");
+        else key.DeleteValue("VisorByRuansilva1973", throwOnMissingValue: false);
+    }
+
+    private async void TickPreview()
+    {
+        if (_cfg.IsPaused || _previewBusy || _dialogOpen || IsDisposed) return;
+        _previewBusy = true;
+        try
+        {
+            if ((DateTime.UtcNow - _lastSnapAt).TotalSeconds >= 2.0)
+            {
+                _cachedSnap = await Task.Run(() => _telemetry.ReadSnapshot());
+                _lastSnapAt = DateTime.UtcNow;
+            }
+
+            var tempCfg = new AppConfig
+            {
+                ScreenWidth = _cfg.ScreenWidth,
+                ScreenHeight = _cfg.ScreenHeight,
+                Mode = _cmbMode.SelectedItem is DisplayMode m ? m : _cfg.Mode,
+                DefaultFitMode = _cmbFitMode.SelectedItem is FitMode f ? f : _cfg.DefaultFitMode,
+                Rotation = _cmbRotation.SelectedItem is ScreenRotation r ? r : _cfg.Rotation,
+                Brightness = _trkBrightness.Value,
+                ShowCpuUsage = _cfg.ShowCpuUsage,
+                ShowCpuTemp = _cfg.ShowCpuTemp,
+                ShowRamUsage = _cfg.ShowRamUsage,
+                ShowClock = _cfg.ShowClock,
+                MaxFrameKb = (int)_numMaxKb.Value
+            };
+
+            string? media = tempCfg.Mode == DisplayMode.Playlist && _cfg.Playlist.Count > 0
+                ? _cfg.Playlist[_rng.Next(_cfg.Playlist.Count)].FilePath
+                : _txtSingleMedia.Text;
+
+            var bytes = await Task.Run(() => _pipeline.RenderJpegFrame(media, tempCfg, _cachedSnap, _previewAnimIndex++));
+            if (bytes.Length == 0 || IsDisposed) return;
+
+            using var ms = new MemoryStream(bytes);
+            using var img = Image.FromStream(ms);
+            var old = _pbLivePreview.Image;
+            _pbLivePreview.Image = new Bitmap(img);
+            old?.Dispose();
+        }
+        catch { }
+        finally { _previewBusy = false; }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _previewTimer.Stop();
+        _telemetry.Dispose();
+        base.OnFormClosed(e);
+    }
+private static string FormatModeLabel(string raw) =>
+    System.Text.RegularExpressions.Regex.Replace(raw ?? string.Empty, "([a-z])([A-Z])", "$1 $2");
+
+    private void ShufflePlaylistInPlace()
+    {
+        if (_cfg.Playlist.Count <= 1) return;
+        var rng = Random.Shared;
+        for (int i = _cfg.Playlist.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (_cfg.Playlist[i], _cfg.Playlist[j]) = (_cfg.Playlist[j], _cfg.Playlist[i]);
+        }
+        _cfg.ShufflePlaylist = true;
+        if (Controls.Find("_lstPlaylist", true).FirstOrDefault() is ListBox lst)
+        {
+            lst.BeginUpdate();
+            lst.Items.Clear();
+            foreach (var item in _cfg.Playlist)
+                lst.Items.Add(Path.GetFileName(item.FilePath));
+            lst.EndUpdate();
+        }
+    }
+}
+
+

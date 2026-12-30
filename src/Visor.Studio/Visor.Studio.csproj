@@ -1,0 +1,32 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Visor.Studio</RootNamespace>
+    <AssemblyName>Visor.Studio</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>ruansilva1973</Authors>
+    <Product>Visor by ruansilva1973</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Visor.Core\Visor.Core.csproj" />
+    <ProjectReference Include="..\Visor.Service\Visor.Service.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\banner.jpg" LogicalName="banner.jpg" />
+    <EmbeddedResource Include="..\..\assets\logo.jpg" LogicalName="logo.jpg" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Resources\app.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>
+

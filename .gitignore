@@ -1,0 +1,14 @@
+﻿bin/
+obj/
+.vs/
+publish/
+*.bak_*
+*.pre_patch_*
+*.user
+*.suo
+*.cache
+*.log
+*.tmp
+backups/
+live_frame.jpg
+config.json

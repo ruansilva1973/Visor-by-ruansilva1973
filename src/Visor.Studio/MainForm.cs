@@ -14,6 +14,7 @@ namespace Visor.Studio;
 
 public sealed partial class MainForm : Form
 {
+    private readonly EmbeddedServiceHost _serviceHost = new();
     private const string ConfigPath = @"C:\ProgramData\VisorByRuansilva1973\config.json";
     private const string LiveFramePath = @"C:\ProgramData\VisorByRuansilva1973\live_frame.jpg";
     private const string FallbackLogoPath = @"F:\backup\wallpapers\Logo Jungle Leopard.jpg";
@@ -182,6 +183,7 @@ public sealed partial class MainForm : Form
 
     public MainForm()
     {
+        _serviceHost.Start();
         Text = "Visor by ruansilva1973";
         MinimumSize = new Size(1000, 700);
         Size = new Size(1280, 960);
@@ -395,6 +397,7 @@ public sealed partial class MainForm : Form
         Resize += (_, _) => { LayoutAll(); ResetModelScroll(); };
         FormClosing += (_, e) =>
         {
+            try { System.Threading.Tasks.Task.Run(() => _serviceHost.DisposeAsync().AsTask()).GetAwaiter().GetResult(); } catch { }
             if (!_exitRequested && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
             _animTimer.Stop();
             _hw?.Dispose();
@@ -1697,6 +1700,8 @@ var flpMestre = new FlowLayoutPanel
         }
     }
 }
+
+
 
 
 

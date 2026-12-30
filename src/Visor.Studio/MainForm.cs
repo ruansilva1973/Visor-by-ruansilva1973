@@ -1699,7 +1699,77 @@ var flpMestre = new FlowLayoutPanel
             foreach (var sub in AllControls(c)) yield return sub;
         }
     }
-}
+
+    private NotifyIcon? _trayIcon;
+    private bool _allowExit;
+
+    private void InitializeTrayAndActivation()
+    {
+        if (_trayIcon != null) return;
+
+        var menu = new ContextMenuStrip();
+        var openItem = new ToolStripMenuItem("Abrir / Restaurar", null, (_, _) => RestoreFromTray());
+        var exitItem = new ToolStripMenuItem("Sair", null, (_, _) =>
+        {
+            _allowExit = true;
+            if (_trayIcon != null) _trayIcon.Visible = false;
+            Close();
+        });
+        menu.Items.Add(openItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(exitItem);
+
+        _trayIcon = new NotifyIcon
+        {
+            Text = "Visor by ruansilva1973",
+            Icon = Icon ?? SystemIcons.Application,
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        InitializeTrayAndActivation();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            InitializeTrayAndActivation();
+            Hide();
+            return;
+        }
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+        base.OnFormClosing(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == Program.ShowWindowMessageId && Program.ShowWindowMessageId != 0)
+        {
+            RestoreFromTray();
+            return;
+        }
+        base.WndProc(ref m);
+    }}
+
 
 
 

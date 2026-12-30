@@ -15,6 +15,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 UninstallDisplayIcon={app}\Visor.Studio.exe
 DisableProgramGroupPage=yes
+ShowLanguageDialog=yes
+
+[Languages]
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "C:\Projetos\Visor-by-ruansilva1973\dist_unico\Visor.Studio.exe"; DestDir: "{app}"; Flags: ignoreversion

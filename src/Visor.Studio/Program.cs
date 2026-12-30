@@ -1,5 +1,20 @@
-﻿using Visor.Service.Services;
+﻿using System.Threading;
+using Visor.Service.Services;
 using Visor.Studio;
+
+const string MutexName = @"Local\VisorByRuansilva1973_SingleInstance";
+bool createdNew;
+using var mutex = new Mutex(initiallyOwned: true, name: MutexName, out createdNew);
+
+if (!createdNew)
+{
+    MessageBox.Show(
+        "Visor by ruansilva1973 já está em execução.",
+        "Visor",
+        MessageBoxButtons.OK,
+        MessageBoxIcon.Information);
+    return;
+}
 
 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 Application.ThreadException += (_, e) =>
@@ -21,4 +36,11 @@ catch (Exception ex)
     var logPath = VisorLogger.GetLogPath("studio.log");
     VisorLogger.Write("studio.log", "FATAL", ex.ToString());
     MessageBox.Show($"{ex.Message}\n\nLog: {logPath}", "Erro ao iniciar Visor.Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+}
+finally
+{
+    if (createdNew)
+    {
+        try { mutex.ReleaseMutex(); } catch { }
+    }
 }

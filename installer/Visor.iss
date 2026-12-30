@@ -31,6 +31,9 @@ Source: "C:\Projetos\Visor-by-ruansilva1973\dist_unico\Visor.Studio.exe"; DestDi
 Name: "{group}\Visor by ruansilva1973"; Filename: "{app}\Visor.Studio.exe"
 Name: "{autodesktop}\Visor by ruansilva1973"; Filename: "{app}\Visor.Studio.exe"; Tasks: desktopicon
 
+[Run]
+Filename: "{app}\Visor.Studio.exe"; Description: "{cm:LaunchProgram,Visor by ruansilva1973}"; Flags: nowait postinstall skipifsilent runascurrentuser
+
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos adicionais:"; Flags: unchecked
 

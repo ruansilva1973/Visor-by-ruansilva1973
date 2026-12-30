@@ -6,7 +6,8 @@ AppPublisher=ruansilva1973
 DefaultDirName={autopf}\VisorByRuansilva1973
 DefaultGroupName=Visor by ruansilva1973
 OutputDir=C:\Projetos\Visor-by-ruansilva1973\installer\output
-OutputBaseFilename=VisorSetup-1.0
+OutputBaseFilename=Visor by ruansilva1973
+SetupIconFile=..\src\Visor.Studio\assets\Logo-Jungle-Leopard.ico
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -24,4 +25,3 @@ Name: "{autodesktop}\Visor by ruansilva1973"; Filename: "{app}\Visor.Studio.exe"
 
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos adicionais:"; Flags: unchecked
-
